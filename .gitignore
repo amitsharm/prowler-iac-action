@@ -1,0 +1,5 @@
+.DS_Store
+prowler-output/
+*.pyc
+__pycache__/
+.claude/

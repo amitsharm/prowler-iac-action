@@ -1,0 +1,70 @@
+name: Test Prowler IaC Action
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+
+jobs:
+  test-basic:
+    name: Basic Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Prowler IaC Scan
+        id: prowler
+        uses: ./
+        with:
+          scan_path: "./test/terraform"
+          severity: "critical high"
+          output_formats: "json-ocsf html"
+          show_annotations: "true"
+
+      - name: Verify outputs are populated
+        if: always()
+        run: |
+          echo "Exit code: ${{ steps.prowler.outputs.exit_code }}"
+          echo "Results dir: ${{ steps.prowler.outputs.results_directory }}"
+          echo "Critical: ${{ steps.prowler.outputs.critical_count }}"
+          echo "High: ${{ steps.prowler.outputs.high_count }}"
+          echo "Medium: ${{ steps.prowler.outputs.medium_count }}"
+          echo "Low: ${{ steps.prowler.outputs.low_count }}"
+          echo "Total: ${{ steps.prowler.outputs.total_findings }}"
+
+      - name: Verify results directory exists
+        if: always()
+        run: ls -la prowler-output/
+
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prowler-report-basic
+          path: prowler-output/
+
+  test-fail-on-severity:
+    name: Fail on Critical
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Prowler IaC Scan (should fail)
+        id: prowler
+        uses: ./
+        continue-on-error: true
+        with:
+          scan_path: "./test/terraform"
+          fail_on_severity: "critical"
+
+      - name: Verify workflow failed due to severity threshold
+        run: |
+          if [ "${{ steps.prowler.outcome }}" = "failure" ]; then
+            echo "Action correctly failed on critical findings"
+          else
+            echo "WARNING: Action should have failed but didn't"
+            exit 1
+          fi
