@@ -21,14 +21,16 @@ jobs:
         with:
           scan_path: "./test/terraform"
           severity: "critical high"
-          output_formats: "json-ocsf html"
+          output_formats: "html"
           show_annotations: "true"
+          generate_sarif: "true"
 
       - name: Verify outputs are populated
         if: always()
         run: |
           echo "Exit code: ${{ steps.prowler.outputs.exit_code }}"
           echo "Results dir: ${{ steps.prowler.outputs.results_directory }}"
+          echo "SARIF file: ${{ steps.prowler.outputs.sarif_file }}"
           echo "Critical: ${{ steps.prowler.outputs.critical_count }}"
           echo "High: ${{ steps.prowler.outputs.high_count }}"
           echo "Medium: ${{ steps.prowler.outputs.medium_count }}"
@@ -38,6 +40,23 @@ jobs:
       - name: Verify results directory exists
         if: always()
         run: ls -la prowler-output/
+
+      - name: Verify SARIF file exists
+        if: always()
+        run: |
+          if [ -f "${{ steps.prowler.outputs.sarif_file }}" ]; then
+            echo "SARIF file found"
+            head -20 "${{ steps.prowler.outputs.sarif_file }}"
+          else
+            echo "WARNING: SARIF file not found"
+          fi
+
+      - name: Upload SARIF to GitHub Security
+        if: always() && steps.prowler.outputs.sarif_file != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.prowler.outputs.sarif_file }}
+          category: prowler-iac
 
       - name: Upload report artifact
         if: always()
@@ -58,7 +77,9 @@ jobs:
         continue-on-error: true
         with:
           scan_path: "./test/terraform"
+          output_formats: "html"
           fail_on_severity: "critical"
+          generate_sarif: "false"
 
       - name: Verify workflow failed due to severity threshold
         run: |

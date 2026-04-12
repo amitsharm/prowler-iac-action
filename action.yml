@@ -1,4 +1,4 @@
-name: "Prowler Cloud - IaC Security Test"
+name: "Prowler Cloud - IaC Security"
 description: "Scan Infrastructure as Code for misconfigurations, secrets, vulnerabilities, and license issues using Prowler Cloud"
 author: "Prowler"
 
@@ -25,7 +25,7 @@ inputs:
     required: false
     default: "misconfig secret"
   output_formats:
-    description: "Output formats (space-separated, e.g. 'json-ocsf html csv')"
+    description: "Additional output formats to generate (space-separated: html csv). json-ocsf is always generated internally."
     required: false
     default: "json-ocsf"
   output_directory:
@@ -42,22 +42,19 @@ inputs:
   exclude_path:
     description: "Paths to exclude from scanning (comma-separated)"
     required: false
-  python_version:
-    description: "Python version to use"
-    required: false
-    default: "3.12"
-  prowler_version:
-    description: "Prowler version to install (e.g. '5.0.0'). Leave empty for latest."
-    required: false
   show_annotations:
-    description: "Show inline annotations on pull requests for failed findings"
+    description: "Show GitHub Actions annotations on pull requests for failed findings"
     required: false
     default: "true"
   fail_on_severity:
-    description: "Fail the workflow if findings at this severity or above are found (e.g. 'critical')"
+    description: "Fail the workflow if findings at this severity or above are found (critical, high, medium, low)"
     required: false
+  generate_sarif:
+    description: "Generate a SARIF report via Trivy for GitHub Security tab integration"
+    required: false
+    default: "true"
   extra_args:
-    description: "Additional arguments to pass to the prowler iac command"
+    description: "Additional plain prowler iac arguments (space-separated only; shell syntax and quoting are not supported)"
     required: false
   github_token:
     description: "GitHub token for private repository scanning"
@@ -65,202 +62,38 @@ inputs:
 
 outputs:
   exit_code:
-    description: "Prowler scan exit code (0 = pass, non-zero = findings detected)"
-    value: ${{ steps.scan.outputs.exit_code }}
+    description: "Prowler scan exit code (0 = no blocking findings, 3 = findings detected)"
   results_directory:
     description: "Path to the directory containing scan results"
-    value: ${{ steps.scan.outputs.results_directory }}
+  sarif_file:
+    description: "Path to the generated SARIF report file (empty if generate_sarif is false)"
   critical_count:
     description: "Number of critical severity findings"
-    value: ${{ steps.parse.outputs.critical_count }}
   high_count:
     description: "Number of high severity findings"
-    value: ${{ steps.parse.outputs.high_count }}
   medium_count:
     description: "Number of medium severity findings"
-    value: ${{ steps.parse.outputs.medium_count }}
   low_count:
     description: "Number of low severity findings"
-    value: ${{ steps.parse.outputs.low_count }}
   total_findings:
     description: "Total number of findings"
-    value: ${{ steps.parse.outputs.total_findings }}
 
 runs:
-  using: "composite"
-  steps:
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: ${{ inputs.python_version }}
-
-    - name: Install Prowler
-      shell: bash
-      run: |
-        if [ -n "${{ inputs.prowler_version }}" ]; then
-          pip install --quiet prowler==${{ inputs.prowler_version }}
-        else
-          pip install --quiet prowler
-        fi
-
-    - name: Install Trivy
-      shell: bash
-      run: |
-        if [ -n "${{ inputs.trivy_version }}" ]; then
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin ${{ inputs.trivy_version }}
-        else
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sudo sh -s -- -b /usr/local/bin
-        fi
-        trivy --version
-
-    - name: Run Prowler IaC Scan
-      id: scan
-      shell: bash
-      env:
-        PROWLER_CLOUD_API_KEY: ${{ inputs.api_key }}
-      run: |
-        set +e
-
-        CMD="prowler iac"
-
-        # Scan target (mutually exclusive)
-        if [ -n "${{ inputs.scan_repository_url }}" ]; then
-          CMD="$CMD --scan-repository-url ${{ inputs.scan_repository_url }}"
-          if [ -n "${{ inputs.github_token }}" ]; then
-            CMD="$CMD --personal-access-token ${{ inputs.github_token }}"
-          fi
-        else
-          CMD="$CMD --scan-path ${{ inputs.scan_path }}"
-        fi
-
-        # Severity filter
-        if [ -n "${{ inputs.severity }}" ]; then
-          CMD="$CMD --severity ${{ inputs.severity }}"
-        fi
-
-        # Scanners
-        CMD="$CMD --scanners ${{ inputs.scanners }}"
-
-        # Output
-        CMD="$CMD --output-formats ${{ inputs.output_formats }}"
-        CMD="$CMD --output-directory ${{ inputs.output_directory }}"
-
-        # Push to cloud
-        if [ "${{ inputs.push_to_cloud }}" = "true" ]; then
-          CMD="$CMD --push-to-cloud"
-          if [ -n "${{ inputs.provider_uid }}" ]; then
-            CMD="$CMD --provider-uid ${{ inputs.provider_uid }}"
-          else
-            CMD="$CMD --provider-uid https://github.com/${{ github.repository }}"
-          fi
-        fi
-
-        # Exclude paths
-        if [ -n "${{ inputs.exclude_path }}" ]; then
-          IFS=',' read -ra PATHS <<< "${{ inputs.exclude_path }}"
-          for p in "${PATHS[@]}"; do
-            CMD="$CMD --exclude-path $(echo $p | xargs)"
-          done
-        fi
-
-        # Extra arguments
-        if [ -n "${{ inputs.extra_args }}" ]; then
-          CMD="$CMD ${{ inputs.extra_args }}"
-        fi
-
-        echo "::group::Prowler IaC Scan Command"
-        echo "$CMD"
-        echo "::endgroup::"
-
-        eval $CMD
-        EXIT_CODE=$?
-
-        echo "exit_code=$EXIT_CODE" >> $GITHUB_OUTPUT
-        echo "results_directory=${{ inputs.output_directory }}" >> $GITHUB_OUTPUT
-
-        exit 0
-
-    - name: Parse Results
-      id: parse
-      shell: bash
-      run: |
-        CRITICAL=0
-        HIGH=0
-        MEDIUM=0
-        LOW=0
-        TOTAL=0
-
-        # Look for JSON-OCSF output files
-        for f in ${{ inputs.output_directory }}/*.json ${{ inputs.output_directory }}/**/*.json; do
-          if [ -f "$f" ]; then
-            if command -v jq &> /dev/null; then
-              CRITICAL=$((CRITICAL + $(jq '[.[] | select(.severity_id == 4 or .severity == "critical" or .severity == "Critical")] | length' "$f" 2>/dev/null || echo 0)))
-              HIGH=$((HIGH + $(jq '[.[] | select(.severity_id == 3 or .severity == "high" or .severity == "High")] | length' "$f" 2>/dev/null || echo 0)))
-              MEDIUM=$((MEDIUM + $(jq '[.[] | select(.severity_id == 2 or .severity == "medium" or .severity == "Medium")] | length' "$f" 2>/dev/null || echo 0)))
-              LOW=$((LOW + $(jq '[.[] | select(.severity_id == 1 or .severity == "low" or .severity == "Low")] | length' "$f" 2>/dev/null || echo 0)))
-            fi
-          fi
-        done
-
-        TOTAL=$((CRITICAL + HIGH + MEDIUM + LOW))
-
-        echo "critical_count=$CRITICAL" >> $GITHUB_OUTPUT
-        echo "high_count=$HIGH" >> $GITHUB_OUTPUT
-        echo "medium_count=$MEDIUM" >> $GITHUB_OUTPUT
-        echo "low_count=$LOW" >> $GITHUB_OUTPUT
-        echo "total_findings=$TOTAL" >> $GITHUB_OUTPUT
-
-        echo "::group::Scan Summary"
-        echo "Critical: $CRITICAL"
-        echo "High:     $HIGH"
-        echo "Medium:   $MEDIUM"
-        echo "Low:      $LOW"
-        echo "Total:    $TOTAL"
-        echo "::endgroup::"
-
-    - name: Annotate PR with Findings
-      if: inputs.show_annotations == 'true' && github.event_name == 'pull_request'
-      shell: bash
-      run: |
-        for f in ${{ inputs.output_directory }}/*.json ${{ inputs.output_directory }}/**/*.json; do
-          if [ -f "$f" ] && command -v jq &> /dev/null; then
-            jq -r '.[] | select(.status == "FAIL" or .status_id == 2) | "\(.severity // "unknown")|\(.resource.name // .resource // "unknown")|\(.finding_info.title // .check_id // "unknown")|\(.remediation.description // .remediation.recommendation // "N/A")"' "$f" 2>/dev/null | while IFS='|' read -r sev resource title remediation; do
-              if [ "$sev" = "critical" ] || [ "$sev" = "Critical" ] || [ "$sev" = "high" ] || [ "$sev" = "High" ]; then
-                echo "::error title=[$sev] $title::Resource: $resource. Remediation: $remediation"
-              else
-                echo "::warning title=[$sev] $title::Resource: $resource. Remediation: $remediation"
-              fi
-            done
-          fi
-        done
-
-    - name: Enforce Severity Threshold
-      if: inputs.fail_on_severity != ''
-      shell: bash
-      run: |
-        THRESHOLD="${{ inputs.fail_on_severity }}"
-        CRITICAL=${{ steps.parse.outputs.critical_count }}
-        HIGH=${{ steps.parse.outputs.high_count }}
-        MEDIUM=${{ steps.parse.outputs.medium_count }}
-        LOW=${{ steps.parse.outputs.low_count }}
-
-        FAIL=0
-        case "$THRESHOLD" in
-          critical)
-            [ "$CRITICAL" -gt 0 ] && FAIL=1
-            ;;
-          high)
-            [ "$CRITICAL" -gt 0 ] || [ "$HIGH" -gt 0 ] && FAIL=1
-            ;;
-          medium)
-            [ "$CRITICAL" -gt 0 ] || [ "$HIGH" -gt 0 ] || [ "$MEDIUM" -gt 0 ] && FAIL=1
-            ;;
-          low)
-            [ "$CRITICAL" -gt 0 ] || [ "$HIGH" -gt 0 ] || [ "$MEDIUM" -gt 0 ] || [ "$LOW" -gt 0 ] && FAIL=1
-            ;;
-        esac
-
-        if [ "$FAIL" -eq 1 ]; then
-          echo "::error::Prowler scan found findings at or above '$THRESHOLD' severity. Failing the workflow."
-          exit 1
-        fi
+  using: "docker"
+  image: "Dockerfile"
+  env:
+    INPUT_API_KEY: ${{ inputs.api_key }}
+    INPUT_SCAN_PATH: ${{ inputs.scan_path }}
+    INPUT_SCAN_REPOSITORY_URL: ${{ inputs.scan_repository_url }}
+    INPUT_SEVERITY: ${{ inputs.severity }}
+    INPUT_SCANNERS: ${{ inputs.scanners }}
+    INPUT_OUTPUT_FORMATS: ${{ inputs.output_formats }}
+    INPUT_OUTPUT_DIRECTORY: ${{ inputs.output_directory }}
+    INPUT_PUSH_TO_CLOUD: ${{ inputs.push_to_cloud }}
+    INPUT_PROVIDER_UID: ${{ inputs.provider_uid }}
+    INPUT_EXCLUDE_PATH: ${{ inputs.exclude_path }}
+    INPUT_SHOW_ANNOTATIONS: ${{ inputs.show_annotations }}
+    INPUT_FAIL_ON_SEVERITY: ${{ inputs.fail_on_severity }}
+    INPUT_GENERATE_SARIF: ${{ inputs.generate_sarif }}
+    INPUT_EXTRA_ARGS: ${{ inputs.extra_args }}
+    INPUT_GITHUB_TOKEN: ${{ inputs.github_token }}

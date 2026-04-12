@@ -6,30 +6,27 @@
 
 <p align="center">
   <strong>Shift-left security scanning for Infrastructure as Code</strong><br/>
-  Detect misconfigurations, secrets, vulnerabilities, and license issues in Terraform, CloudFormation, Kubernetes, Dockerfiles, Helm charts, and more — directly in your CI/CD pipeline.
+  Detect misconfigurations, secrets, vulnerabilities, and license issues in Terraform, CloudFormation, Kubernetes, Dockerfiles, Helm charts, and more in GitHub Actions.
 </p>
 
 <p align="center">
-  <a href="https://github.com/prowler-cloud/prowler-iac-action/actions"><img src="https://img.shields.io/github/actions/workflow/status/prowler-cloud/prowler-iac-action/ci.yml?label=CI&logo=github" alt="CI"></a>
-  <a href="https://github.com/marketplace/actions/prowler-cloud-iac-security"><img src="https://img.shields.io/badge/GitHub%20Marketplace-Prowler%20IaC-blue?logo=github" alt="Marketplace"></a>
+  <a href="https://github.com/prowler-cloud/prowler-iac-action/actions/workflows/test-action.yml"><img src="https://img.shields.io/github/actions/workflow/status/prowler-cloud/prowler-iac-action/test-action.yml?label=Tests&logo=github" alt="Tests"></a>
   <a href="https://docs.prowler.com"><img src="https://img.shields.io/badge/docs-prowler.com-blueviolet" alt="Docs"></a>
   <a href="https://github.com/prowler-cloud/prowler"><img src="https://img.shields.io/github/stars/prowler-cloud/prowler?style=social" alt="Stars"></a>
 </p>
 
----
+## What This Action Does
 
-## How It Works
+This action runs a **Docker container** with [Prowler](https://github.com/prowler-cloud/prowler) and [Trivy](https://github.com/aquasecurity/trivy) pre-installed to scan your Infrastructure as Code. Everything runs inside the container -- no setup steps needed on the runner.
 
-This action installs [Prowler](https://github.com/prowler-cloud/prowler) and [Trivy](https://github.com/aquasecurity/trivy) (used as the underlying scanning engine), then runs `prowler iac` against your IaC files. Results can be:
+It can:
 
-- Displayed as **inline PR annotations** (errors and warnings on the code that triggered findings)
-- Exported in **JSON-OCSF, HTML, or CSV** formats
-- Pushed to **[Prowler Cloud](https://prowler.com)** for centralized visibility and compliance tracking
-- Uploaded as **SARIF** to GitHub Code Scanning
-
-<p align="center">
-  <img src="images/annotations-example.png" alt="PR annotations showing Prowler findings inline on changed files" width="800" />
-</p>
+- Scan local IaC files or a remote Git repository
+- Generate a **SARIF report** and upload it to the GitHub Security tab
+- Emit GitHub Actions annotations on pull requests
+- Generate HTML, CSV, and JSON-OCSF reports
+- Push results to [Prowler Cloud](https://prowler.com)
+- Fail the workflow when findings meet a severity threshold
 
 ## Supported IaC Frameworks
 
@@ -37,32 +34,30 @@ This action installs [Prowler](https://github.com/prowler-cloud/prowler) and [Tr
 |-----------|-----------|
 | Terraform | `.tf`, `.tf.json`, `.tfvars` |
 | Terraform Plan | JSON plan output |
-| CloudFormation | YAML/JSON templates |
+| CloudFormation | YAML and JSON templates |
 | Kubernetes | YAML manifests |
 | Helm | Chart directories |
 | Dockerfile | `Dockerfile` |
 | Azure ARM | JSON templates |
 | Ansible | YAML playbooks |
 
----
-
 ## Quick Start
 
-### Minimal — Scan on every PR
+### Minimal pull request scan
 
 ```yaml
 name: Prowler IaC Scan
+
 on:
   pull_request:
     paths:
-      - '**.tf'
-      - '**.yml'
-      - '**.yaml'
-      - 'Dockerfile'
+      - '**/*.tf'
+      - '**/*.yml'
+      - '**/*.yaml'
+      - '**/Dockerfile'
 
 permissions:
   contents: read
-  security-events: write  # Required for SARIF upload
 
 jobs:
   prowler-iac:
@@ -78,10 +73,11 @@ jobs:
           fail_on_severity: "critical"
 ```
 
-### Full — With Prowler Cloud + SARIF Upload
+### Scan with SARIF upload and cloud push
 
 ```yaml
 name: Prowler IaC Scan
+
 on:
   pull_request:
     paths:
@@ -92,8 +88,8 @@ on:
 
 permissions:
   contents: read
-  security-events: write
   pull-requests: write
+  security-events: write
 
 jobs:
   prowler-iac:
@@ -109,147 +105,99 @@ jobs:
           scan_path: "./terraform"
           severity: "critical high medium"
           scanners: "misconfig secret vuln"
-          output_formats: "json-ocsf html csv"
+          output_formats: "html csv"
           output_directory: "prowler-results"
           push_to_cloud: "true"
           show_annotations: "true"
           fail_on_severity: "high"
 
-      - name: Upload HTML Report
+      - name: Upload SARIF to GitHub Security
+        if: always() && steps.prowler.outputs.sarif_file != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: ${{ steps.prowler.outputs.sarif_file }}
+          category: prowler-iac
+
+      - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: prowler-iac-report
           path: prowler-results/
-
-      - name: Post Summary to PR
-        if: always() && github.event_name == 'pull_request'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const critical = '${{ steps.prowler.outputs.critical_count }}';
-            const high = '${{ steps.prowler.outputs.high_count }}';
-            const medium = '${{ steps.prowler.outputs.medium_count }}';
-            const low = '${{ steps.prowler.outputs.low_count }}';
-            const total = '${{ steps.prowler.outputs.total_findings }}';
-
-            const body = `## 🛡️ Prowler IaC Scan Results
-
-            | Severity | Count |
-            |----------|-------|
-            | Critical | ${critical} |
-            | High | ${high} |
-            | Medium | ${medium} |
-            | Low | ${low} |
-            | **Total** | **${total}** |
-
-            [View full report in Prowler Cloud](https://app.prowler.com)`;
-
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body
-            });
 ```
 
-### SARIF Upload to GitHub Code Scanning
-
-To see Prowler findings in the GitHub **Security** tab alongside CodeQL results:
-
-```yaml
-      - name: Run Prowler IaC Scan
-        id: prowler
-        uses: prowler-cloud/prowler-iac-action@v1
-        with:
-          scan_path: "."
-          output_formats: "json-ocsf csv sarif"
-          output_directory: "prowler-results"
-
-      - name: Upload SARIF to GitHub Security
-        if: always()
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: prowler-results/
-          category: prowler-iac
-```
-
----
+> **Note:** The SARIF upload step must be a separate step in your workflow because Docker-based actions cannot invoke other actions. The action generates the SARIF file and exposes its path via the `sarif_file` output.
 
 ## Inputs
 
 | Input | Description | Required | Default |
 |-------|-------------|----------|---------|
-| `api_key` | Prowler Cloud API key (`pk_...`) for pushing results | No | — |
-| `scan_path` | Path to the directory containing IaC files | No | `.` |
-| `scan_repository_url` | Remote Git repo URL to scan (mutually exclusive with `scan_path`) | No | — |
-| `severity` | Filter by severity (space-separated: `critical high medium low`) | No | — |
-| `scanners` | Trivy scanners to enable (space-separated: `misconfig secret vuln license`) | No | `misconfig secret` |
-| `output_formats` | Output formats (space-separated: `json-ocsf html csv sarif`) | No | `json-ocsf` |
-| `output_directory` | Directory to write scan results | No | `prowler-output` |
+| `api_key` | Prowler Cloud API key for pushing results | No | -- |
+| `scan_path` | Local path to scan | No | `.` |
+| `scan_repository_url` | Remote repository URL to scan | No | -- |
+| `severity` | Severity filter: `critical high medium low` | No | -- |
+| `scanners` | Enabled scanners: `misconfig secret vuln license` | No | `misconfig secret` |
+| `output_formats` | Additional output formats: `html csv json-ocsf` | No | `json-ocsf` |
+| `output_directory` | Output directory for generated reports | No | `prowler-output` |
 | `push_to_cloud` | Push results to Prowler Cloud | No | `false` |
-| `provider_uid` | Provider identifier in Prowler Cloud | No | Repository URL |
-| `exclude_path` | Paths to exclude (comma-separated) | No | — |
-| `python_version` | Python version to use | No | `3.12` |
-| `prowler_version` | Pin a specific Prowler version | No | Latest |
-| `trivy_version` | Pin a specific Trivy version | No | Latest |
-| `show_annotations` | Show inline PR annotations for findings | No | `true` |
-| `fail_on_severity` | Fail workflow at this severity or above (`critical`, `high`, `medium`, `low`) | No | — |
-| `extra_args` | Additional arguments passed to `prowler iac` | No | — |
-| `github_token` | GitHub token for scanning private repositories | No | — |
+| `provider_uid` | Prowler Cloud provider identifier | No | Repository URL |
+| `exclude_path` | Comma-separated paths to exclude | No | -- |
+| `show_annotations` | Emit GitHub Actions annotations on pull requests | No | `true` |
+| `fail_on_severity` | Fail when findings meet or exceed a severity | No | -- |
+| `generate_sarif` | Generate a SARIF report for GitHub Security tab | No | `true` |
+| `extra_args` | Additional plain `prowler iac` arguments without shell quoting | No | -- |
+| `github_token` | GitHub token for scanning private repositories | No | -- |
 
 ## Outputs
 
 | Output | Description |
 |--------|-------------|
-| `exit_code` | Prowler scan exit code (`0` = no findings, non-zero = findings detected) |
-| `results_directory` | Path to the directory containing scan results |
-| `critical_count` | Number of critical severity findings |
-| `high_count` | Number of high severity findings |
-| `medium_count` | Number of medium severity findings |
-| `low_count` | Number of low severity findings |
+| `exit_code` | Prowler scan exit code. `0` means no blocking findings, `3` means findings were detected. |
+| `results_directory` | Directory containing generated reports |
+| `sarif_file` | Path to the SARIF report file (empty if `generate_sarif` is `false`) |
+| `critical_count` | Number of critical findings |
+| `high_count` | Number of high findings |
+| `medium_count` | Number of medium findings |
+| `low_count` | Number of low findings |
 | `total_findings` | Total number of findings |
 
----
+## SARIF and GitHub Security Tab
 
-## PR Annotations
+When `generate_sarif` is `true` (the default), the action runs Trivy separately to produce a SARIF file. Prowler does not generate SARIF natively, so this step invokes `trivy fs --format sarif` with the same scanners and severity filters.
 
-When `show_annotations` is enabled (the default), findings appear as inline annotations directly on the pull request's **Files changed** tab:
+To upload the SARIF file to the GitHub Security tab, add a step after the scan:
 
-- **Critical** and **High** findings appear as errors
-- **Medium** and **Low** findings appear as warnings
+```yaml
+- name: Upload SARIF to GitHub Security
+  if: always() && steps.prowler.outputs.sarif_file != ''
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: ${{ steps.prowler.outputs.sarif_file }}
+    category: prowler-iac
+```
 
-Each annotation includes the finding title, affected resource, and remediation guidance.
+This requires `permissions: security-events: write` in your workflow.
 
-<p align="center">
-  <img src="images/annotations-example.png" alt="Inline annotations on a pull request" width="800" />
-</p>
+## Behavior Notes
+
+- `json-ocsf` is always included in the executed scan command.
+- `fail_on_severity` is evaluated from parsed JSON results, not from the raw scanner exit code.
+- Exit code `3` is treated as a completed scan with findings. Other non-zero operational failures stop the action.
+- `show_annotations` creates GitHub Actions annotations in the workflow and PR checks experience. It does not currently create file-and-line review comments.
+- `extra_args` is intentionally restricted to plain space-separated arguments. Shell syntax, quoting, command substitution, and redirection are not supported.
+- The Docker image bundles specific versions of Prowler and Trivy. To use different versions, build from the Dockerfile with custom build args.
 
 ## Prowler Cloud Integration
 
-[Prowler Cloud](https://prowler.com) provides a centralized dashboard to track IaC findings alongside runtime cloud security posture. To enable:
+[Prowler Cloud](https://prowler.com) provides a centralized dashboard for IaC findings.
 
-1. Sign up at [prowler.com](https://prowler.com)
-2. Go to **Profile > Account > API Keys** and create a new key
-3. Add the key as a GitHub Actions secret (`PROWLER_CLOUD_API_KEY`)
-4. Set `push_to_cloud: "true"` and `api_key: ${{ secrets.PROWLER_CLOUD_API_KEY }}`
+1. Create an API key in Prowler Cloud.
+2. Save it as a GitHub Actions secret, for example `PROWLER_CLOUD_API_KEY`.
+3. Set `push_to_cloud: "true"` and pass `api_key: ${{ secrets.PROWLER_CLOUD_API_KEY }}`.
 
-Results appear in the Prowler Cloud dashboard under the IaC provider, tagged with your repository URL.
-
----
+If `provider_uid` is not set, the action uses `https://github.com/<owner>/<repo>`.
 
 ## Advanced Examples
-
-### Scan only Terraform files with vulnerability detection
-
-```yaml
-- uses: prowler-cloud/prowler-iac-action@v1
-  with:
-    scan_path: "./terraform"
-    scanners: "misconfig secret vuln"
-    severity: "critical high"
-    fail_on_severity: "high"
-```
 
 ### Scan a remote repository
 
@@ -260,7 +208,7 @@ Results appear in the Prowler Cloud dashboard under the IaC provider, tagged wit
     github_token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
-### Exclude test fixtures from scanning
+### Exclude fixtures from scanning
 
 ```yaml
 - uses: prowler-cloud/prowler-iac-action@v1
@@ -269,37 +217,29 @@ Results appear in the Prowler Cloud dashboard under the IaC provider, tagged wit
     exclude_path: "test/fixtures,examples/demo"
 ```
 
-### Pin versions for reproducible builds
+### Disable SARIF generation
 
 ```yaml
 - uses: prowler-cloud/prowler-iac-action@v1
   with:
     scan_path: "."
-    prowler_version: "5.0.0"
-    trivy_version: "v0.58.2"
+    generate_sarif: "false"
 ```
-
----
 
 ## Troubleshooting
 
-| Issue | Solution |
+| Issue | Guidance |
 |-------|----------|
-| `trivy: command not found` | The action installs Trivy automatically. If using a custom runner, ensure `curl` and `sudo` are available. |
-| `prowler iac` returns no results | Verify your `scan_path` contains supported IaC files. Try running `prowler iac --scan-path . --scanners misconfig secret` locally. |
-| SARIF upload fails | Ensure `permissions: security-events: write` is set in your workflow. |
-| Push to cloud fails | Verify your API key starts with `pk_` and is correctly stored in GitHub Secrets. |
-| Annotations not showing | Annotations only appear on `pull_request` events. Verify `show_annotations: "true"`. |
-
----
+| No reports were generated | Confirm the target path contains supported IaC files. |
+| `push_to_cloud` fails | Ensure `api_key` is set and valid when `push_to_cloud: "true"` is used. |
+| SARIF upload fails | Ensure `permissions: security-events: write` is granted and `sarif_file` output is not empty. |
+| Annotations are missing | Annotations are only emitted on `pull_request` events when `show_annotations: "true"`. |
+| Private repository scan fails | Pass a token through `github_token` when scanning a remote private repository. |
+| Docker build is slow on first run | The first run builds the Docker image. Subsequent runs in the same repo use the cached image. |
 
 ## License
 
 This action is licensed under the [Apache License 2.0](LICENSE).
-
-## Contributing
-
-Contributions are welcome! Please open an issue or submit a pull request.
 
 ## Resources
 
